@@ -113,76 +113,104 @@ def train(args):
     print("Model saved locally.")
 
 def render_water_shark(image, x, y, elapsed):
-    """Hand-drawn, animated water shark; original vector art, no asset downloads."""
+    """Water shark launches toward the camera, with perspective and splash."""
     import cv2
     import math
-    h,w = image.shape[:2]
-    p = min(1., elapsed/1.8)
-    grow = min(1., p*3.0)
-    grow = 1-(1-grow)**2
-    s = min(h,w)*(.08+.24*grow)
-    # Swim forward from the gesture, then exit the picture.
-    cx = x + (w*.61-x)*min(1., p/.7) + max(0., p-.7)*w*.85
-    cy = max(h*.28,min(h*.68,y)) + math.sin(p*8)*h*.035
+    h,w=image.shape[:2]
+    p=min(1.,max(0.,elapsed/1.8))
+    charge=min(1.,p/.16)
+    flight=max(0.,min(1.,(p-.16)/.65))
+    depth=flight**1.9
+    # Begin at hand position, arc upward, grow rapidly as it approaches camera.
+    cx=x+(w*.5-x)*min(1.,flight*1.6)
+    cy=y+(h*.49-y)*min(1.,flight*1.6)-math.sin(flight*math.pi)*h*.12
+    r=min(w,h)*(.07+.085*charge+.85*depth)
     def pt(a,b):
-        return (int(cx+a*s),int(cy+b*s))
-    def poly(coords):
-        return np.array([pt(a,b) for a,b in coords],np.int32)
-    def fill(canvas,coords,color):
-        cv2.fillPoly(canvas,[poly(coords)],color,lineType=cv2.LINE_AA)
-    def line(canvas,coords,color,width=2,closed=False):
-        cv2.polylines(canvas,[poly(coords)],closed,color,width,cv2.LINE_AA)
+        return (int(cx+a*r),int(cy+b*r))
+    def polygon(canvas,coords,color):
+        cv2.fillPoly(canvas,[np.array([pt(a,b) for a,b in coords],np.int32)],color,lineType=cv2.LINE_AA)
+    def ellipse(canvas,a,b,rx,ry,color,thickness=-1,angle=0,start=0,end=360):
+        cv2.ellipse(canvas,pt(a,b),(max(1,int(rx*r)),max(1,int(ry*r))),angle,start,end,color,thickness,cv2.LINE_AA)
     layer=image.copy()
-    # Water vortex and streaming wake behind the shark.
-    for k in range(5):
-        shift=p*1.1+k*.25
-        coords=[(-1.0-shift-j*.14,
-                 .34*math.sin(j*.6+p*15+k)+(.1*k-.2)) for j in range(16)]
-        line(layer,coords,(235,145+16*k,35+14*k),max(1,int(s*.025)))
-    for k in range(4):
-        rr=max(1,int(s*(.48+k*.17+p*.3)))
-        cv2.ellipse(layer,pt(-.65-k*.18,0),(rr,max(1,rr//2)),0,65,295,
-                    (255,190,80),max(1,int(s*.014)),cv2.LINE_AA)
-    # Main silhouette: distinct forked tail, dorsal fin, pectoral fin and jaws.
-    outline=[(-1.45,-.48),(-1.05,-.13),(-.76,-.22),(-.33,-.36),
-             (-.10,-.82),(.16,-.37),(.53,-.32),(.94,-.20),(1.17,-.03),
-             (1.13,.05),(.57,.09),(.51,.19),(.99,.34),(.79,.43),
-             (.34,.49),(.08,.46),(-.26,.78),(-.33,.35),(-.78,.22),
-             (-1.06,.13),(-1.45,.51),(-1.25,.02)]
-    fill(layer,outline,(178,95,8))
-    fill(layer,[(-1.22,-.03),(-.75,-.17),(-.28,-.29),(.17,-.32),(.72,-.22),
-                (1.13,-.02),(.56,.08),(.34,.20),(-.32,.14),(-.9,.08)],
-         (245,185,42))
-    fill(layer,[(-.85,.12),(-.31,.18),(.34,.2),(.54,.19),(.98,.34),(.76,.41),
-                (.31,.45),(-.29,.32)],(255,230,160))
-    fill(layer,[(-.30,-.35),(-.10,-.82),(.16,-.37),(-.03,-.38)],(225,155,36))
-    fill(layer,[(-.33,.34),(.08,.46),(-.26,.78)],(220,149,26))
-    line(layer,outline,(255,246,211),max(2,int(s*.025)),True)
-    # Open mouth, contrasting jaw and pointed teeth.
-    fill(layer,[(.52,.08),(1.11,.055),(.85,.19),(.99,.34),(.52,.19),(.39,.16)],(48,27,12))
-    for i in range(5):
-        a=.57+i*.095
-        fill(layer,[(a,.08),(a+.075,.075),(a+.042,.16)],(255,255,245))
+    # Spiral foam during the launch and radial motion trails during flight.
+    for i in range(10):
+        a=i*0.628+p*7
+        dist=.82+i*.035+flight*.65
+        u,v=math.cos(a),math.sin(a)
+        cv2.line(layer,pt(u*dist,v*dist*.74),pt(u*(dist+.36+depth),v*(dist+.30+depth)*.78),
+                 (255,190+i*5,105+i*9),max(1,int(r*.012)),cv2.LINE_AA)
     for i in range(4):
-        a=.59+i*.085
-        b=.22+i*.025
-        fill(layer,[(a,b),(a+.07,b+.016),(a+.045,b-.08)],(255,255,245))
-    # Eye, gills and reflected water lines.
-    cv2.circle(layer,pt(.70,-.12),max(2,int(s*.044)),(15,20,25),-1,cv2.LINE_AA)
-    cv2.circle(layer,pt(.71,-.135),max(1,int(s*.015)),(255,255,255),-1,cv2.LINE_AA)
-    for k in range(3):
-        line(layer,[(.12+k*.09,-.11),(.07+k*.09,.00),(.10+k*.09,.15)],(150,80,12),max(1,int(s*.014)))
-    line(layer,[(-.74,-.18),(-.28,-.27),(.13,-.28),(.47,-.24)],(255,255,190),max(2,int(s*.025)))
-    # Deterministic spray: no visual flicker from frame-to-frame random numbers.
-    for i in range(44):
+        ellipse(layer,0,0,.48+i*.19,.40+i*.15,(255,210,130),max(1,int(r*.018)),int(p*200),20,320)
+    if p < .84:
+        # Tail glimpsed behind the head and large swept pectoral/dorsal fins.
+        polygon(layer,[(-.25,-.52),(-.48,-1.02),(-.08,-.84),(.28,-.95),(.16,-.47)],(161,111,52))
+        polygon(layer,[(-.65,.12),(-1.48,.50),(-1.25,.17),(-.92,-.16),(-.52,-.20)],(161,108,51))
+        polygon(layer,[(.65,.12),(1.48,.50),(1.25,.17),(.92,-.16),(.52,-.20)],(161,108,51))
+        polygon(layer,[(-.25,-.56),(.04,-1.23),(.36,-.51)],(175,125,67))
+        polygon(layer,[(-.58,.16),(-1.23,.42),(-.90,.14),(-.50,-.02)],(224,188,112))
+        polygon(layer,[(.58,.16),(1.23,.42),(.90,.14),(.50,-.02)],(224,188,112))
+        # Layered elliptical gradient gives the shark a rounded, 3D head.
+        for k in range(18):
+            q=k/17
+            ellipse(layer,0,-.05-.08*q, .88-.18*q,.94-.20*q,
+                    (int(166+59*q),int(100+85*q),int(45+104*q)))
+        ellipse(layer,0,.23,.78,.62,(240,218,174))
+        ellipse(layer,0,-.39,.74,.43,(196,155,102))
+        ellipse(layer,0,-.49,.57,.30,(212,183,135))
+        ellipse(layer,0,-.57,.43,.16,(232,207,161))
+        # Light catches the upper forehead and outer edge of the jaw.
+        ellipse(layer,0,-.02,.87,.92,(252,237,193),max(1,int(r*.012)),0,190,350)
+        # Mouth is dark and deep; lips, inner throat and teeth are separate layers.
+        ellipse(layer,0,.23,.69,.64,(155,102,65))
+        ellipse(layer,0,.23,.62,.57,(25,20,23))
+        ellipse(layer,0,.27,.43,.39,(42,30,45))
+        ellipse(layer,0,.35,.25,.24,(20,13,20))
+        # Teeth follow curved upper/lower rows and taper towards the corners.
+        for i in range(11):
+            a=-1.22+i*2.44/10
+            xx=.56*math.sin(a)
+            yy=.23-.51*math.cos(a)
+            sz=.08+.055*math.cos(a)
+            polygon(layer,[(xx-.038,yy),(xx+.038,yy),(xx*.88,yy+sz)],(250,250,231))
+            yy=.23+.51*math.cos(a)
+            polygon(layer,[(xx-.038,yy),(xx+.038,yy),(xx*.88,yy-sz)],(255,248,223))
+        for side in (-1,1):
+            # Eyes sit outside the open jaw and point at the viewer.
+            ellipse(layer,side*.66,-.30,.13,.088,(43,46,48),angle=side*16)
+            ellipse(layer,side*.65,-.30,.064,.060,(180,175,112))
+            ellipse(layer,side*.64,-.30,.036,.053,(9,14,17))
+            ellipse(layer,side*.65,-.325,.019,.018,(255,255,250))
+            ellipse(layer,side*.30,-.30,.052,.022,(106,78,49),angle=-side*12)
+            for k in range(3):
+                ellipse(layer,side*(.76+k*.039),.02+k*.055,.08,.22,(110,93,70),
+                        max(1,int(r*.009)),side*10,80 if side<0 else 260,245 if side<0 else 425)
+        ellipse(layer,0,.23,.64,.59,(232,210,170),max(1,int(r*.014)),0,10,170)
+        # Flecks on the semi-translucent water body.
+        for i in range(28):
+            a=i*2.39996
+            d=.52+(i%6)*.07
+            ellipse(layer,math.cos(a)*d,math.sin(a)*d-.09,.012,.008,(247,241,205))
+    # Water droplets fly outwards and end in a blue-white screen splash.
+    for i in range(70):
         a=i*2.39996
-        radius=(.45+(i%8)*.10)*s
-        px=int(cx+math.cos(a)*radius-(i%4)*s*.35-p*s*.7)
-        py=int(cy+math.sin(a)*radius*.78+math.sin(p*8+i)*s*.05)
-        rr=max(1,int(s*(.009+(i%4)*.006)))
-        cv2.circle(layer,(px,py),rr,(255,225,155),-1,cv2.LINE_AA)
-    opacity=.91*min(1.,(1-p)*6)
-    cv2.addWeighted(layer,opacity,image,1-opacity,0,image)
+        dist=.75+(i%9)*.07+flight*.5
+        rr=.012+(i%5)*.008+depth*.012
+        dx=math.cos(a)*dist
+        dy=math.sin(a)*dist*.85 + .12*flight*flight
+        ellipse(layer,dx,dy,rr,rr*.65,(255,214+int((i%5)*8),155+int((i%5)*15)))
+    if p>.78:
+        splash=min(1.,(p-.78)/.10)
+        fade=min(1.,(1-p)/.10)
+        tint=np.full_like(image,(255,215,142))
+        cv2.addWeighted(tint,.48*splash*fade,layer,1-.48*splash*fade,0,layer)
+        for i in range(30):
+            a=i*2.39996
+            rad=.12+((i%7)*.06)+splash*.65
+            xx=int(w/2+math.cos(a)*w*rad)
+            yy=int(h/2+math.sin(a)*h*rad)
+            cv2.circle(layer,(xx,yy),max(2,int(min(w,h)*(.012+i%5*.006))), (255,247,218),-1,cv2.LINE_AA)
+    alpha=.94*min(1.,(1-p)*9)
+    cv2.addWeighted(layer,alpha,image,1-alpha,0,image)
     cv2.putText(image,"SUITON: SUPER SHARK BOMB",(16,h-26),
                 cv2.FONT_HERSHEY_DUPLEX,max(.52,min(.95,w/720)),(255,235,170),2,cv2.LINE_AA)
 
