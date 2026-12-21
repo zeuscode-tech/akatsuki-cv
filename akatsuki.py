@@ -112,7 +112,7 @@ def train(args):
     joblib.dump({"version":FEATURE_VERSION,"character":args.character,"model":model}, MODELS/f"{args.character}.joblib")
     print("Model saved locally.")
 
-def render_water_shark(image, x, y, elapsed):
+def render_water_shark_fallback(image, x, y, elapsed):
     """Water shark launches toward the camera, with perspective and splash."""
     import cv2
     import math
@@ -214,6 +214,174 @@ def render_water_shark(image, x, y, elapsed):
     cv2.putText(image,"SUITON: SUPER SHARK BOMB",(16,h-26),
                 cv2.FONT_HERSHEY_DUPLEX,max(.52,min(.95,w/720)),(255,235,170),2,cv2.LINE_AA)
 
+_VFX = {}
+_SEGMENTER = None
+_AUDIO_FILE = None
+
+def vfx_asset(name, flags):
+    import cv2
+    if name not in _VFX:
+        _VFX[name] = cv2.imread(str(ROOT / "assets" / name), flags)
+    return _VFX[name]
+
+def soft_person_mask(image):
+    """Keep webcam subject in front of the rising background wave."""
+    global _SEGMENTER
+    import cv2
+    import mediapipe as mp
+    try:
+        if _SEGMENTER is None:
+            _SEGMENTER = mp.solutions.selfie_segmentation.SelfieSegmentation(model_selection=1)
+        mask = _SEGMENTER.process(cv2.cvtColor(image,cv2.COLOR_BGR2RGB)).segmentation_mask
+        if mask is not None:
+            return np.clip((mask-.18)/.64,0,1).astype(np.float32)[...,None]
+    except Exception:
+        pass
+    return np.zeros((*image.shape[:2],1),np.float32)
+
+def overlay_sprite(frame, sprite, cx, cy, width, opacity):
+    import cv2
+    h,w=frame.shape[:2]
+    width=max(2,int(width))
+    height=max(2,int(width*sprite.shape[0]/sprite.shape[1]))
+    resized=cv2.resize(sprite,(width,height),interpolation=cv2.INTER_AREA if width<sprite.shape[1] else cv2.INTER_LINEAR)
+    x=int(cx-width/2)
+    y=int(cy-height/2)
+    left,right=max(0,x),min(w,x+width)
+    top,bottom=max(0,y),min(h,y+height)
+    if left>=right or top>=bottom:
+        return
+    patch=resized[top-y:bottom-y,left-x:right-x]
+    if patch.shape[2]==4:
+        alpha=patch[:,:,3:4].astype(np.float32)/255
+    else:
+        # Blend any opaque fallback softly at its outer edges.
+        xx=np.linspace(-1,1,width,dtype=np.float32)[None,:]
+        yy=np.linspace(-1,1,height,dtype=np.float32)[:,None]
+        alpha=np.clip((1-(xx*xx+yy*yy)*.58)*3,0,1)[top-y:bottom-y,left-x:right-x,None]
+    alpha=alpha*opacity
+    roi=frame[top:bottom,left:right]
+    roi[:]=np.clip(roi*(1-alpha)+patch[:,:,:3]*alpha,0,255).astype(np.uint8)
+
+def smooth(value):
+    t=max(0.,min(1.,value))
+    return t*t*(3-2*t)
+
+def render_water_shark(image,x,y,elapsed):
+    """Cinematic generated assets; live person mask, perspective, splash."""
+    import cv2
+    import math
+    h,w=image.shape[:2]
+    p=min(1.,max(0.,elapsed/2.65))
+    shark=vfx_asset("water_shark.png",cv2.IMREAD_UNCHANGED)
+    wave=vfx_asset("tsunami.png",cv2.IMREAD_COLOR)
+    if shark is None or wave is None:
+        render_water_shark_fallback(image,x,y,min(elapsed,1.79))
+        return
+    person=soft_person_mask(image)
+    # Wave rises over the room but stays behind the foreground person.
+    rise=smooth(p/.40)
+    shift=int(h*(1-rise))
+    resized=cv2.resize(wave,(w,h),interpolation=cv2.INTER_AREA)
+    if shift<h:
+        alpha=(1-person[shift:])*min(.96,smooth(p/.16))*min(1.,(1-p)*7)
+        roi=image[shift:]
+        roi[:]=np.clip(roi*(1-alpha)+resized[:h-shift]*alpha,0,255).astype(np.uint8)
+    # A moving ring of water prepares the launch at the hands.
+    if p<.30:
+        rr=int(10+min(w,h)*.16*smooth(p/.30))
+        for k in range(3):
+            cv2.ellipse(image,(x,y),(rr+k*5,max(1,rr//2+k*4)),int(p*260),30+k*40,290,
+                        (255,225,160),max(1,3-k),cv2.LINE_AA)
+    # Move a frontal shark from the hand position toward center / lens.
+    if .19 <= p < .86:
+        t=(p-.19)/.67
+        motion=smooth(t*1.7)
+        depth=t**1.8
+        width=w*(.13+2.10*depth)
+        cx=x+(w*.50-x)*motion
+        cy=y+(h*.50-y)*motion-math.sin(t*math.pi)*h*.13
+        opacity=min(1.,t*12)*min(1.,(1-t)*9)
+        overlay_sprite(image,shark,cx,cy,width,opacity)
+        # Directional water streaks emphasize rapid approach rather than side movement.
+        for i in range(32):
+            a=i*2.39996
+            d=(.10+.33*depth+(i%7)*.035)*w
+            sx=int(w*.50+math.cos(a)*d)
+            sy=int(h*.50+math.sin(a)*d*.80)
+            length=(.012+depth*.04)*w
+            ex=int(sx+math.cos(a)*length)
+            ey=int(sy+math.sin(a)*length)
+            cv2.line(image,(sx,sy),(ex,ey),(245,224,186),max(1,int(w/500)),cv2.LINE_AA)
+    # Lens splash, camera jolt, then the original webcam scene returns.
+    if p>.68:
+        impact=smooth((p-.68)/.12)*min(1.,(1-p)*5)
+        if impact>0:
+            intensity=int(5*impact)
+            transform=np.float32([[1,0,math.sin(elapsed*53)*intensity],[0,1,math.cos(elapsed*47)*intensity]])
+            image[:]=cv2.warpAffine(image,transform,(w,h),borderMode=cv2.BORDER_REFLECT)
+            splash=cv2.resize(wave,(w,h),interpolation=cv2.INTER_LINEAR)
+            cv2.addWeighted(splash,.47*impact,image,1-.47*impact,0,image)
+            for i in range(55):
+                a=i*2.39996
+                d=(.12+(i%9)*.055+impact*.20)*w
+                px=int(w*.5+math.cos(a)*d)
+                py=int(h*.5+math.sin(a)*d*.8)
+                rr=max(1,int((i%5+1)*impact))
+                cv2.circle(image,(px,py),rr,(255,242,222),-1,cv2.LINE_AA)
+    cv2.putText(image,"SUITON: SUPER SHARK BOMB",(16,h-26),
+                cv2.FONT_HERSHEY_DUPLEX,max(.52,min(.95,w/720)),(255,235,170),2,cv2.LINE_AA)
+
+def prepare_water_audio():
+    """Generate an original, non-licensed water rush + low impact sound."""
+    global _AUDIO_FILE
+    import tempfile
+    import wave
+    import atexit
+    if _AUDIO_FILE is not None:
+        return
+    rate=22050
+    t=np.arange(int(rate*2.65),dtype=np.float32)/rate
+    rng=np.random.default_rng(117)
+    def noise(step):
+        indices=np.arange(0,len(t)+step,step)
+        return np.interp(np.arange(len(t)),indices,rng.normal(0,1,len(indices)))
+    rumble=noise(290)
+    wash=noise(28)
+    spray=noise(3)
+    rise=np.clip(t/.7,0,1)*np.clip((2.5-t)/.65,0,1)
+    surge=np.exp(-((t-1.75)/.32)**2)
+    impact=np.exp(-np.maximum(t-1.72,0)*5)*(t>=1.72)
+    signal=(.12*wash+.15*rumble+.065*spray)*rise
+    signal+=surge*(.22*wash+.14*spray)+impact*.25*np.sin(2*np.pi*(57*t-4*t*t))
+    samples=np.clip(signal,-.82,.82)
+    handle=tempfile.NamedTemporaryFile(prefix="akatsuki-water-",suffix=".wav",delete=False)
+    handle.close()
+    _AUDIO_FILE=Path(handle.name)
+    with wave.open(str(_AUDIO_FILE),"wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(rate)
+        out.writeframes((samples*32767).astype("<i2").tobytes())
+    atexit.register(lambda: _AUDIO_FILE.unlink(missing_ok=True))
+
+def play_water_audio():
+    import shutil
+    import subprocess
+    import sys
+    if _AUDIO_FILE is None:
+        return
+    try:
+        if sys.platform=="win32":
+            import winsound
+            winsound.PlaySound(str(_AUDIO_FILE),winsound.SND_FILENAME|winsound.SND_ASYNC)
+        else:
+            player=shutil.which("afplay") or shutil.which("aplay")
+            if player:
+                subprocess.Popen([player,str(_AUDIO_FILE)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    except (OSError,RuntimeError):
+        pass
+
 def render(image, character, points, elapsed):
     import cv2
     h,w = image.shape[:2]
@@ -247,6 +415,8 @@ def run(args):
             models[name] = item["model"]
     if not models:
         raise SystemExit("Train at least one model first.")
+    if 'kisame' in models:
+        prepare_water_audio()
     stable, count, armed, effect, start = None, 0, True, None, 0.
     effect_points = []
     stream = frames(args.camera)
@@ -263,10 +433,12 @@ def run(args):
             stable=candidate
             if candidate is None and count>=5:
                 armed=True
-            if candidate and count>=5 and armed and now-start>2:
+            if candidate and count>=5 and armed and now-start>(2.8 if effect == 'kisame' else 2):
                 effect,start,armed=candidate,now,False
                 effect_points = points
-            if effect and now-start < (1.8 if effect == 'kisame' else 1.2):
+                if effect == 'kisame':
+                    play_water_audio()
+            if effect and now-start < (2.65 if effect == 'kisame' else 1.2):
                 render(image,effect,effect_points,now-start)
             cv2.putText(image,f"{candidate or 'neutral'} {confidence:.2f} | Q quit",(10,30),
                         cv2.FONT_HERSHEY_SIMPLEX,.7,(255,255,255),2)
