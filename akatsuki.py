@@ -40,12 +40,14 @@ def frames(camera):
                     raise RuntimeError("Camera stopped")
                 image = cv2.flip(image, 1)
                 tracked = tracker.process(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
-                points = []
+                points, clean = [], image.copy()
+                sides = [c.classification[0].score * (1 if c.classification[0].label == 'Right' else -1)
+                         for c in tracked.multi_handedness or []]
                 for hand in tracked.multi_hand_landmarks or []:
                     points.append([[p.x, p.y, p.z] for p in hand.landmark])
                     mp.solutions.drawing_utils.draw_landmarks(
                         image, hand, mp.solutions.hands.HAND_CONNECTIONS)
-                yield image, points
+                yield image, points, sides, clean
     finally:
         cap.release()
         cv2.destroyAllWindows()
@@ -56,7 +58,7 @@ def collect(args):
     samples, recording, last = [], False, 0.0
     stream = frames(args.camera)
     try:
-        for image, points in stream:
+        for image, points, sides, clean in stream:
             now = time.monotonic()
             if recording and (points or args.label == "neutral") and now-last >= .12:
                 # A clasped hand seal can hide one hand from MediaPipe.
@@ -504,52 +506,143 @@ def render(image, character, points, elapsed):
 def run(args):
     import cv2
     import joblib
-    models = {}
-    for name in CHARACTERS:
-        p = MODELS/f"{name}.joblib"
-        if p.exists():
-            # Only load models you trained yourself or received from trusted teammates.
-            item = joblib.load(p)
+    from effects.audio import Audio
+    from effects.compositor import Compositor
+    from deidara import katsu as deidara
+    from deidara.mouths import PalmMouths
+    from hideout import Hideout
+    models={}
+    for name in args.characters:
+        available=[MODELS/f"{name}.joblib", MODELS/f"{name}.pkl"]
+        p=next((path for path in available if path.is_file()),None)
+        if p is None:
+            print(f"Missing {name}: copy your teammate's trusted model into local_models.")
+            continue
+        # Only load models from yourself or trusted teammates.
+        try:
+            item=joblib.load(p)
             if item["version"] != FEATURE_VERSION or item["character"] != name:
-                raise ValueError(f"Bad model {name}")
-            models[name] = item["model"]
-    if not models:
-        raise SystemExit("Train at least one model first.")
+                raise ValueError("Incompatible model metadata")
+            model=item["model"]
+            if model.n_features_in_ != 128 or set(model.classes_) != {0,1}:
+                raise ValueError("Incompatible feature schema")
+            model.n_jobs=1
+            models[name]=model
+            print(f"Loaded {name}: {p.name}")
+        except Exception as error:
+            print(f"Could not load {name}: {error}")
     if 'kisame' in models:
         prepare_water_audio()
         prepare_jutsu_voice()
         prepare_voice_audio()
-    stable, count, armed, effect, start = None, 0, True, None, 0.
-    effect_points = []
-    stream = frames(args.camera)
+    compositor=Compositor()
+    audio=Audio()
+    palms=PalmMouths()
+    ui=Hideout(ROOT/"assets"/"hideout.png")
+    stable,count,armed,effect,start=None,0,True,None,0.
+    effect_points=[]
+    selected="auto"
+    show_landmarks=False
+    cave=True
+    muted=False
+    fullscreen=False
+    window="AKATSUKI | HIDEOUT"
+    cv2.namedWindow(window,cv2.WINDOW_NORMAL|cv2.WINDOW_KEEPRATIO)
+    cv2.resizeWindow(window,1280,720)
+    cv2.setMouseCallback(window,ui.click)
+    stream=frames(args.camera)
+    durations={"deidara":deidara.DURATION,"kisame":2.65,"itachi":2.2,"pain":2.2}
+    previous=time.monotonic()
+    fps=0.
     try:
-        for image, points in stream:
+        for tracked,points,sides,clean in stream:
             now=time.monotonic()
+            fps=.85*fps+.15/max(.001,now-previous)
+            previous=now
+            if ui.requested:
+                selected=ui.requested
+                ui.requested=None
+                stable,count,armed=None,0,True
+            compositor.track(points)
             x=features(points).reshape(1,-1)
-            scores=sorted(((float(m.predict_proba(x)[0,list(m.classes_).index(1)]),name)
-                           for name,m in models.items()), reverse=True) if points else []
-            confidence,candidate=scores[0] if scores else (0.,None)
-            if confidence < .80 or (len(scores)>1 and confidence-scores[1][0]<.15):
+            scores=[]
+            for name,model in models.items():
+                if not points or (name=="itachi" and len(points)!=2) or (name=="pain" and len(points)!=1):
+                    continue
+                if name=="deidara" and not deidara.seal_ok(points,clean.shape[1],clean.shape[0]):
+                    continue
+                scores.append((float(model.predict_proba(x)[0,list(model.classes_).index(1)]),name))
+            scores.sort(reverse=True)
+            eligible=[(prob,name) for prob,name in scores if selected=="auto" or selected==name]
+            confidence,candidate=eligible[0] if eligible else (0.,None)
+            if confidence<.80 or (selected=="auto" and len(eligible)>1 and confidence-eligible[1][0]<.15):
                 candidate=None
+            active=effect is not None and now-start<durations.get(effect,1.2)
+            image=clean.copy()
+            if cave and not (active and effect=="kisame"):
+                person=soft_person_mask(clean)
+                image=ui.cave_scene(clean,person)
+            if show_landmarks:
+                ui.draw_hands(image,points)
+            clean_scene=image.copy()
+            mouth_active=False
+            if not active and selected in ("auto","deidara") and "deidara" in models:
+                mouth_active=palms(image,clean_scene,points,sides,now)
+                if mouth_active or palms.held:
+                    candidate=None
             count=count+1 if candidate==stable else 1
             stable=candidate
             if candidate is None and count>=5:
                 armed=True
-            if candidate and count>=5 and armed and now-start>(2.8 if effect == 'kisame' else 2):
+            cooldown=5.1 if effect=="kisame" and (MODELS/"kisame_voice.m4a").exists() else max(2.2,durations.get(effect,0)+.25)
+            if candidate and count>=5 and armed and now-start>cooldown and not active:
                 effect,start,armed=candidate,now,False
-                effect_points = points
-                if effect == 'kisame':
-                    play_water_audio()
-                    play_jutsu_voice()
-            if effect and now-start < (2.65 if effect == 'kisame' else 1.2):
-                render(image,effect,effect_points,now-start)
-            cv2.putText(image,f"{candidate or 'neutral'} {confidence:.2f} | Q quit",(10,30),
-                        cv2.FONT_HERSHEY_SIMPLEX,.7,(255,255,255),2)
-            cv2.imshow("Akatsuki CV",image)
-            if cv2.waitKey(1)&0xFF in (27,ord("q")):
+                effect_points=points
+                active=True
+                ui.casts+=1
+                if effect=="kisame":
+                    image=clean.copy()
+                    if not muted:
+                        play_water_audio()
+                        play_jutsu_voice()
+                elif effect in ("itachi","pain"):
+                    compositor.start(effect)
+                    if not muted:
+                        audio.play(effect)
+            if active:
+                age=now-start
+                if effect in ("itachi","pain"):
+                    image=compositor.render(image,effect,age)
+                elif effect=="deidara":
+                    deidara.katsu(image,effect_points,age)
+                elif effect=="kisame":
+                    render(image,effect,effect_points,age)
+            display=ui.draw(image,selected,models,scores,candidate,confidence,
+                            effect if active else ("palm mouths" if mouth_active else None),
+                            fps,muted,cave,show_landmarks)
+            cv2.imshow(window,display)
+            key=cv2.waitKey(1)&0xFF
+            if key in (27,ord("q"),ord("Q")) or cv2.getWindowProperty(window,cv2.WND_PROP_VISIBLE)==0:
                 break
+            if key in (ord("1"),ord("2"),ord("3"),ord("4")):
+                ui.requested=CHARACTERS[key-ord("1")]
+            elif key in (ord("a"),ord("A")):
+                ui.requested="auto"
+            elif key in (ord("m"),ord("M")):
+                muted=not muted
+                if muted: audio.stop()
+            elif key in (ord("b"),ord("B")):
+                cave=not cave
+            elif key in (ord("h"),ord("H")):
+                show_landmarks=not show_landmarks
+            elif key in (ord("f"),ord("F")):
+                fullscreen=not fullscreen
+                cv2.setWindowProperty(window,cv2.WND_PROP_FULLSCREEN,
+                                      cv2.WINDOW_FULLSCREEN if fullscreen else cv2.WINDOW_NORMAL)
     finally:
         stream.close()
+        audio.stop()
+        cv2.destroyAllWindows()
 
 if __name__ == "__main__":
     parser=argparse.ArgumentParser(description=__doc__)
@@ -564,5 +657,6 @@ if __name__ == "__main__":
     t.add_argument("--test-person",required=True,choices=("p1","p2","p3","p4"))
     r=sub.add_parser("run")
     r.add_argument("--camera",type=int,default=0)
+    r.add_argument("--characters",nargs="+",choices=CHARACTERS,default=CHARACTERS)
     args=parser.parse_args()
     {"collect":collect,"train":train,"run":run}[args.command](args)
