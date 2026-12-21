@@ -29,7 +29,7 @@ def features(hands):
             result[i, 1:] = ((a - origin) / max(scale, 1e-5)).reshape(-1)
     return result.reshape(-1)
 
-def frames(camera):
+def frames(camera, draw_landmarks=True):
     import cv2
     import mediapipe as mp
     cap = cv2.VideoCapture(camera)
@@ -47,8 +47,9 @@ def frames(camera):
                 points = []
                 for hand in tracked.multi_hand_landmarks or []:
                     points.append([[p.x, p.y, p.z] for p in hand.landmark])
-                    mp.solutions.drawing_utils.draw_landmarks(
-                        image, hand, mp.solutions.hands.HAND_CONNECTIONS)
+                    if draw_landmarks:
+                        mp.solutions.drawing_utils.draw_landmarks(
+                            image, hand, mp.solutions.hands.HAND_CONNECTIONS)
                 yield image, points
     finally:
         cap.release()
@@ -159,6 +160,8 @@ def frame_scores(models, points):
 def run(args):
     import cv2
     import joblib
+    from effects.audio import Audio
+    from effects.compositor import Compositor
     models = {}
     for name in args.characters:
         p = model_path(name)
@@ -173,10 +176,20 @@ def run(args):
     if not models:
         raise SystemExit("Train at least one model first.")
     stable, count, armed, effect, start = None, 0, True, None, 0.
-    stream = frames(args.camera)
+    compositor = Compositor()
+    audio = Audio()
+    window = "Akatsuki CV"
+    cv2.namedWindow(window, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
+    hud, fullscreen = True, False
+    visual, visual_start = None, 0.
+    previous, fps = time.monotonic(), 0.
+    stream = frames(args.camera, draw_landmarks=False)
     try:
         for image, points in stream:
             now=time.monotonic()
+            fps = .85*fps + .15/max(.001, now-previous)
+            previous = now
+            compositor.track(points)
             scores=frame_scores(models, points)
             confidence,candidate=scores[0] if scores else (0.,None)
             if confidence < .80 or (len(scores)>1 and confidence-scores[1][0]<.15):
@@ -187,15 +200,41 @@ def run(args):
                 armed=True
             if candidate and count>=5 and armed and now-start>2:
                 effect,start,armed=candidate,now,False
-            if effect and now-start<1.2:
-                render(image,effect,points,now-start)
-            cv2.putText(image,f"{candidate or 'neutral'} {confidence:.2f} | Q quit",(10,30),
-                        cv2.FONT_HERSHEY_SIMPLEX,.7,(255,255,255),2)
-            cv2.imshow("Akatsuki CV",image)
-            if cv2.waitKey(1)&0xFF in (27,ord("q")):
+                visual, visual_start = effect, start
+                compositor.start(visual)
+                audio.play(visual)
+            age = now-visual_start
+            if visual in ("pain","itachi") and age<2.2:
+                image = compositor.render(image,visual,age)
+            elif visual and age<1.2:
+                render(image,visual,points,age)
+            if hud:
+                scores_text = "  ".join(f"{name} {score:.2f}" for score,name in scores)
+                status = f"{fps:.0f} FPS   {scores_text}   {'MUTE' if audio.muted else ''}"
+                panel = image[8:37,8:min(image.shape[1],360)]
+                panel[:] = panel*.53
+                cv2.putText(image,status,(16,28),cv2.FONT_HERSHEY_SIMPLEX,.47,(227,234,241),1,cv2.LINE_AA)
+            cv2.imshow(window,image)
+            key = cv2.waitKey(1)&0xFF
+            if key in (27,ord("q"),ord("Q")) or cv2.getWindowProperty(window,cv2.WND_PROP_VISIBLE)<1:
                 break
+            if key in (ord("1"),ord("2")):
+                visual = "pain" if key==ord("1") else "itachi"
+                visual_start = time.monotonic()
+                compositor.start(visual)
+                audio.play(visual)
+            elif key in (ord("m"),ord("M")):
+                audio.toggle()
+            elif key in (ord("h"),ord("H")):
+                hud = not hud
+            elif key in (ord("f"),ord("F")):
+                fullscreen = not fullscreen
+                cv2.setWindowProperty(window,cv2.WND_PROP_FULLSCREEN,
+                                      cv2.WINDOW_FULLSCREEN if fullscreen else cv2.WINDOW_NORMAL)
     finally:
         stream.close()
+        audio.stop()
+        cv2.destroyAllWindows()
 
 if __name__ == "__main__":
     parser=argparse.ArgumentParser(description=__doc__)
