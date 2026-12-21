@@ -422,6 +422,13 @@ def prepare_voice_audio():
     import atexit
     import shutil
     import subprocess
+    # An optional local recording takes precedence over synthesized speech.
+    for extension in (".m4a", ".wav", ".mp3", ".aiff"):
+        custom = MODELS / ("kisame_voice" + extension)
+        if custom.is_file():
+            _VOICE_AUDIO = custom
+            print("Using custom Kisame voice:", custom.name)
+            return
     if not shutil.which("say") or not shutil.which("afplay"):
         return
     handle=tempfile.NamedTemporaryFile(prefix="akatsuki-voice-",suffix=".aiff",delete=False)
@@ -443,9 +450,12 @@ def play_jutsu_voice():
     import subprocess
     if not _VOICE_CHECKED:
         prepare_jutsu_voice()
-    if not shutil.which("say"):
+    if _VOICE_AUDIO and shutil.which("afplay"):
+        command=["afplay","-v","1.25",str(_VOICE_AUDIO)]
+    elif shutil.which("say"):
+        command=voice_command()
+    else:
         return
-    command=["afplay","-v","1.55",str(_VOICE_AUDIO)] if _VOICE_AUDIO else voice_command()
     try:
         subprocess.Popen(command,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     except OSError:
