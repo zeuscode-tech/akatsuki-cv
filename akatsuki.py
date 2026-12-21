@@ -329,8 +329,6 @@ def render_water_shark(image,x,y,elapsed):
                 py=int(h*.5+math.sin(a)*d*.8)
                 rr=max(1,int((i%5+1)*impact))
                 cv2.circle(image,(px,py),rr,(255,242,222),-1,cv2.LINE_AA)
-    cv2.putText(image,"SUITON: SUPER SHARK BOMB",(16,h-26),
-                cv2.FONT_HERSHEY_DUPLEX,max(.52,min(.95,w/720)),(255,235,170),2,cv2.LINE_AA)
 
 def prepare_water_audio():
     """Generate an original, non-licensed water rush + low impact sound."""
@@ -382,6 +380,70 @@ def play_water_audio():
     except (OSError,RuntimeError):
         pass
 
+_JAPANESE_VOICE = None
+_VOICE_CHECKED = False
+
+def prepare_jutsu_voice():
+    """Use a built-in Japanese system voice, not anime audio or a voice clone."""
+    global _JAPANESE_VOICE, _VOICE_CHECKED
+    import subprocess
+    import shutil
+    import re
+    _VOICE_CHECKED=True
+    if not shutil.which("say"):
+        print("Japanese TTS requires a supported system voice. Water sound still plays.")
+        return
+    try:
+        result=subprocess.run(["say","-v","?"],capture_output=True,text=True,timeout=4)
+        names=[]
+        for line in result.stdout.splitlines():
+            match=re.match(r"^(.*?)\s+ja[_-]JP\s+",line)
+            if match:
+                names.append(match.group(1).strip())
+        if names:
+            _JAPANESE_VOICE=next((n for n in names if n.startswith("Otoya")),names[0])
+            print("Japanese voice:",_JAPANESE_VOICE)
+        else:
+            print("No Japanese voice installed. Using romanized pronunciation. Add a Japanese voice in macOS Accessibility > Spoken Content.")
+    except (OSError,subprocess.SubprocessError):
+        print("Could not enumerate Japanese voices.")
+
+def play_jutsu_voice():
+    import shutil
+    import subprocess
+    if not _VOICE_CHECKED:
+        prepare_jutsu_voice()
+    if not shutil.which("say"):
+        return
+    if _JAPANESE_VOICE:
+        command=["say","-v",_JAPANESE_VOICE,"-r","195","すいとん！ だいこうだんのじゅつ！"]
+    else:
+        command=["say","-r","195","Swee ton! Die koh dan no joot soo!"]
+    try:
+        subprocess.Popen(command,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+def manga_caption(image):
+    import cv2
+    h,w=image.shape[:2]
+    lines=["WATER STYLE!","SUPER","SHARK","BOMB!!!"]
+    font=cv2.FONT_HERSHEY_DUPLEX|cv2.FONT_ITALIC
+    base=max(cv2.getTextSize(s,font,1,2)[0][0] for s in lines)
+    scale=max(.45,min(1.35,w*.33/base))
+    thickness=max(2,int(scale*3))
+    line_height=max(22,int(34*scale))
+    x_right=w-max(12,int(w*.035))
+    y=max(line_height+15,int(h*.20))
+    for line in lines:
+        tw,th=cv2.getTextSize(line,font,scale,thickness)[0]
+        origin=(x_right-tw,y)
+        # Dark outer stroke, brilliant white edge and red manga lettering.
+        cv2.putText(image,line,origin,font,scale,(25,15,15),thickness+8,cv2.LINE_AA)
+        cv2.putText(image,line,origin,font,scale,(255,255,255),thickness+5,cv2.LINE_AA)
+        cv2.putText(image,line,origin,font,scale,(18,24,212),thickness,cv2.LINE_AA)
+        y+=line_height
+
 def render(image, character, points, elapsed):
     import cv2
     h,w = image.shape[:2]
@@ -390,6 +452,7 @@ def render(image, character, points, elapsed):
     y=int(np.mean([p[1] for p in anchors])*h) if anchors else h//2
     if character == "kisame":
         render_water_shark(image,x,y,elapsed)
+        manga_caption(image)
         return
     progress=min(1.,elapsed/1.2)
     color={"itachi":(0,110,255),"pain":(230,140,200),"deidara":(0,210,255)}[character]
@@ -417,6 +480,7 @@ def run(args):
         raise SystemExit("Train at least one model first.")
     if 'kisame' in models:
         prepare_water_audio()
+        prepare_jutsu_voice()
     stable, count, armed, effect, start = None, 0, True, None, 0.
     effect_points = []
     stream = frames(args.camera)
@@ -438,6 +502,7 @@ def run(args):
                 effect_points = points
                 if effect == 'kisame':
                     play_water_audio()
+                    play_jutsu_voice()
             if effect and now-start < (2.65 if effect == 'kisame' else 1.2):
                 render(image,effect,effect_points,now-start)
             cv2.putText(image,f"{candidate or 'neutral'} {confidence:.2f} | Q quit",(10,30),
