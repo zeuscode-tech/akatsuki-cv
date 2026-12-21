@@ -348,11 +348,13 @@ def prepare_water_audio():
     wash=noise(28)
     spray=noise(3)
     rise=np.clip(t/.7,0,1)*np.clip((2.5-t)/.65,0,1)
-    surge=np.exp(-((t-1.75)/.32)**2)
-    impact=np.exp(-np.maximum(t-1.72,0)*5)*(t>=1.72)
+    surge=np.exp(-((t-2.32)/.18)**2)
+    impact=np.exp(-np.maximum(t-2.23,0)*7)*(t>=2.23)
     signal=(.12*wash+.15*rumble+.065*spray)*rise
     signal+=surge*(.22*wash+.14*spray)+impact*.25*np.sin(2*np.pi*(57*t-4*t*t))
-    samples=np.clip(signal,-.82,.82)
+    # Duck water strongly during the spoken Japanese technique; restore for final splash.
+    duck=.10+.72*np.clip((t-2.1)/.35,0,1)
+    samples=np.clip(signal*duck,-.82,.82)
     handle=tempfile.NamedTemporaryFile(prefix="akatsuki-water-",suffix=".wav",delete=False)
     handle.close()
     _AUDIO_FILE=Path(handle.name)
@@ -382,6 +384,7 @@ def play_water_audio():
 
 _JAPANESE_VOICE = None
 _VOICE_CHECKED = False
+_VOICE_AUDIO = None
 
 def prepare_jutsu_voice():
     """Use a built-in Japanese system voice, not anime audio or a voice clone."""
@@ -408,6 +411,33 @@ def prepare_jutsu_voice():
     except (OSError,subprocess.SubprocessError):
         print("Could not enumerate Japanese voices.")
 
+def voice_command():
+    if _JAPANESE_VOICE:
+        return ["say","-v",_JAPANESE_VOICE,"-r","220","すいとん！ だいこうだんのじゅつ！"]
+    return ["say","-r","220","Swee ton! Die koh dan no joot soo!"]
+
+def prepare_voice_audio():
+    global _VOICE_AUDIO
+    import tempfile
+    import atexit
+    import shutil
+    import subprocess
+    if not shutil.which("say") or not shutil.which("afplay"):
+        return
+    handle=tempfile.NamedTemporaryFile(prefix="akatsuki-voice-",suffix=".aiff",delete=False)
+    handle.close()
+    path=Path(handle.name)
+    command=voice_command()
+    try:
+        result=subprocess.run(command[:-1]+["-o",str(path),command[-1]],capture_output=True,timeout=8)
+        if result.returncode==0 and path.stat().st_size>100:
+            _VOICE_AUDIO=path
+            atexit.register(lambda: path.unlink(missing_ok=True))
+            return
+    except (OSError,subprocess.SubprocessError):
+        pass
+    path.unlink(missing_ok=True)
+
 def play_jutsu_voice():
     import shutil
     import subprocess
@@ -415,10 +445,7 @@ def play_jutsu_voice():
         prepare_jutsu_voice()
     if not shutil.which("say"):
         return
-    if _JAPANESE_VOICE:
-        command=["say","-v",_JAPANESE_VOICE,"-r","195","すいとん！ だいこうだんのじゅつ！"]
-    else:
-        command=["say","-r","195","Swee ton! Die koh dan no joot soo!"]
+    command=["afplay","-v","1.55",str(_VOICE_AUDIO)] if _VOICE_AUDIO else voice_command()
     try:
         subprocess.Popen(command,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     except OSError:
@@ -481,6 +508,7 @@ def run(args):
     if 'kisame' in models:
         prepare_water_audio()
         prepare_jutsu_voice()
+        prepare_voice_audio()
     stable, count, armed, effect, start = None, 0, True, None, 0.
     effect_points = []
     stream = frames(args.camera)
