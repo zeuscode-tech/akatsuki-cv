@@ -56,7 +56,8 @@ def frames(camera):
 
 def collect(args):
     import cv2
-    DATA.mkdir(exist_ok=True)
+    directory = DATA / args.split
+    directory.mkdir(parents=True, exist_ok=True)
     samples, recording, last = [], False, 0.0
     stream = frames(args.camera)
     try:
@@ -77,9 +78,9 @@ def collect(args):
     finally:
         stream.close()
     if samples:
-        path = DATA / f"{args.label}-{args.person}-{uuid.uuid4().hex[:8]}.npz"
+        path = directory / f"{args.label}-{args.person}-{uuid.uuid4().hex[:8]}.npz"
         np.savez_compressed(path, X=np.asarray(samples), label=args.label, person=args.person)
-        print(f"Saved {len(samples)} landmark samples locally: {path.name}")
+        print(f"Saved {len(samples)} landmark samples locally: {path.relative_to(ROOT)}")
     else:
         print("No samples saved")
 
@@ -143,6 +144,18 @@ def render(image, character, points, elapsed):
     title = {"kisame":"SUITON: WATER SHARK","itachi":"KATON: FIREBALL","pain":"SHINRA TENSEI","deidara":"KATSU!"}[character]
     cv2.putText(image,title,(20,h-30),cv2.FONT_HERSHEY_DUPLEX,.8,color,2)
 
+def frame_scores(models, points):
+    if not points:
+        return []
+    x = features(points).reshape(1, -1)
+    scores = []
+    for name, model in models.items():
+        if name == "itachi" and len(points) != 2:
+            continue
+        probability = model.predict_proba(x)[0, list(model.classes_).index(1)]
+        scores.append((float(probability), name))
+    return sorted(scores, reverse=True)
+
 def run(args):
     import cv2
     import joblib
@@ -164,9 +177,7 @@ def run(args):
     try:
         for image, points in stream:
             now=time.monotonic()
-            x=features(points).reshape(1,-1)
-            scores=sorted(((float(m.predict_proba(x)[0,list(m.classes_).index(1)]),name)
-                           for name,m in models.items()), reverse=True) if points else []
+            scores=frame_scores(models, points)
             confidence,candidate=scores[0] if scores else (0.,None)
             if confidence < .80 or (len(scores)>1 and confidence-scores[1][0]<.15):
                 candidate=None
@@ -193,6 +204,7 @@ if __name__ == "__main__":
     c.add_argument("label",choices=LABELS)
     c.add_argument("--person",required=True,choices=("p1","p2","p3","p4"))
     c.add_argument("--samples",type=int,default=150)
+    c.add_argument("--split", choices=("eval",), default="", help="Reserve this recording for evaluation")
     c.add_argument("--camera",type=int,default=0)
     t=sub.add_parser("train")
     t.add_argument("character",choices=CHARACTERS)
