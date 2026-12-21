@@ -5,12 +5,19 @@ import time
 import uuid
 import numpy as np
 
+from deidara import katsu as deidara
+from deidara.mouths import palms
+
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "local_data"
 MODELS = ROOT / "local_models"
 CHARACTERS = ("itachi", "pain", "deidara", "kisame")
 LABELS = (*CHARACTERS, "neutral")
 FEATURE_VERSION = 1
+# Own effects: name -> (draw(image, points, elapsed), seconds)
+EFFECTS = {
+    "deidara": (deidara.katsu, deidara.DURATION),
+}
 
 def features(hands):
     """Sort by wrist x; preserve relative position of both hands."""
@@ -40,12 +47,14 @@ def frames(camera):
                     raise RuntimeError("Camera stopped")
                 image = cv2.flip(image, 1)
                 tracked = tracker.process(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
-                points = []
+                points, clean = [], image.copy()  # clean: frame without the skeleton
+                sides = [c.classification[0].score * (1 if c.classification[0].label == "Right" else -1)
+                         for c in tracked.multi_handedness or []]
                 for hand in tracked.multi_hand_landmarks or []:
                     points.append([[p.x, p.y, p.z] for p in hand.landmark])
                     mp.solutions.drawing_utils.draw_landmarks(
                         image, hand, mp.solutions.hands.HAND_CONNECTIONS)
-                yield image, points
+                yield image, points, sides, clean
     finally:
         cap.release()
         cv2.destroyAllWindows()
@@ -56,13 +65,14 @@ def collect(args):
     samples, recording, last = [], False, 0.0
     stream = frames(args.camera)
     try:
-        for image, points in stream:
+        for image, points, *_ in stream:
             now = time.monotonic()
             if recording and (points or args.label == "neutral") and now-last >= .12:
                 # A clasped hand seal can hide one hand from MediaPipe.
                 # Never label a missing-hand detection as a positive gesture.
-                samples.append(features(points))
-                last = now
+                if args.label != "deidara" or len(points) == 1:  # one-handed seal
+                    samples.append(features(points))
+                    last = now
             state = "RECORDING" if recording else "PAUSED"
             cv2.putText(image, f"{args.label}: {len(samples)}/{args.samples} | {state} | SPACE toggle | Q quit",
                         (10, 30), cv2.FONT_HERSHEY_SIMPLEX, .55, (0,255,255), 2)
@@ -483,6 +493,9 @@ def manga_caption(image):
 
 def render(image, character, points, elapsed):
     import cv2
+    if character in EFFECTS:
+        EFFECTS[character][0](image, points, elapsed)
+        return
     h,w = image.shape[:2]
     anchors=[p[9] for p in points]
     x=int(np.mean([p[0] for p in anchors])*w) if anchors else w//2
@@ -513,6 +526,7 @@ def run(args):
             if item["version"] != FEATURE_VERSION or item["character"] != name:
                 raise ValueError(f"Bad model {name}")
             models[name] = item["model"]
+            models[name].n_jobs = 1  # one frame at a time: threads only slow it down
     if not models:
         raise SystemExit("Train at least one model first.")
     if 'kisame' in models:
@@ -523,13 +537,17 @@ def run(args):
     effect_points = []
     stream = frames(args.camera)
     try:
-        for image, points in stream:
+        for image, points, sides, clean in stream:
             now=time.monotonic()
             x=features(points).reshape(1,-1)
             scores=sorted(((float(m.predict_proba(x)[0,list(m.classes_).index(1)]),name)
                            for name,m in models.items()), reverse=True) if points else []
             confidence,candidate=scores[0] if scores else (0.,None)
             if confidence < .80 or (len(scores)>1 and confidence-scores[1][0]<.15):
+                candidate=None
+            if candidate=="deidara" and not deidara.seal_ok(points,image.shape[1],image.shape[0]):
+                candidate=None
+            if palms(image,clean,points,sides,now) or palms.held:  # Deidara: crossed arms, palm mouths
                 candidate=None
             count=count+1 if candidate==stable else 1
             stable=candidate
@@ -541,7 +559,8 @@ def run(args):
                 if effect == 'kisame':
                     play_water_audio()
                     play_jutsu_voice()
-            if effect and now-start < (2.65 if effect == 'kisame' else 1.2):
+            seconds = EFFECTS[effect][1] if effect in EFFECTS else 2.65 if effect == 'kisame' else 1.2
+            if effect and now-start < seconds:
                 render(image,effect,effect_points,now-start)
             cv2.putText(image,f"{candidate or 'neutral'} {confidence:.2f} | Q quit",(10,30),
                         cv2.FONT_HERSHEY_SIMPLEX,.7,(255,255,255),2)

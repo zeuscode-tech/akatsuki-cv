@@ -17,7 +17,7 @@ On Mac use `python3.11 -m venv .venv` then `source .venv/bin/activate`; on Windo
 - Kisame: two horizontal hands, separated like open shark jaws.
 - Itachi: two hands in a tiger seal.
 - Pain: one open palm forward.
-- Deidara: two extended fingers on one hand.
+- Deidara: one hand, index and middle fingers extended together and pointing up (not a V sign).
 - Neutral: everyday hand positions and no gesture.
 
 All four use the same feature extractor (128 values: 2 presence flags + 2 × 21 × 3 normalized coordinates). Each person uses an assigned pseudonym p1, p2, p3, p4, not their real name.
