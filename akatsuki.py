@@ -59,11 +59,15 @@ def collect(args):
         for image, points in stream:
             now = time.monotonic()
             if recording and (points or args.label == "neutral") and now-last >= .12:
-                if args.label != "kisame" or len(points) == 2:
-                    samples.append(features(points))
-                    last = now
-            cv2.putText(image, f"{args.label}: {len(samples)}/{args.samples} | SPACE start/pause | Q quit",
+                # A clasped hand seal can hide one hand from MediaPipe.
+                # Never label a missing-hand detection as a positive gesture.
+                samples.append(features(points))
+                last = now
+            state = "RECORDING" if recording else "PAUSED"
+            cv2.putText(image, f"{args.label}: {len(samples)}/{args.samples} | {state} | SPACE toggle | Q quit",
                         (10, 30), cv2.FONT_HERSHEY_SIMPLEX, .55, (0,255,255), 2)
+            cv2.putText(image, f"Detected hands: {len(points)}" + (" - change angle" if not points and args.label != "neutral" else ""),
+                        (10, 56), cv2.FONT_HERSHEY_SIMPLEX, .65, (255,255,255), 2)
             cv2.imshow("Akatsuki - data collection", image)
             key = cv2.waitKey(1) & 0xFF
             if key == 32:
